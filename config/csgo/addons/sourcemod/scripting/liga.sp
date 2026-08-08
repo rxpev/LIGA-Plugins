@@ -268,6 +268,7 @@ public void OnPluginStart() {
     true, 1.0
   );
   cvars[SPECTATING]      = CreateConVar("liga_spectating", "0");
+  RegisterCustomGameServerSettingsCvars();
   gameEngine = GetEngineVersion();
 
   HookEvent("player_team", Event_JoinTeam);
@@ -282,13 +283,17 @@ public void OnPluginStart() {
 
   cvars[MAX_ROUNDS] = FindConVar("mp_maxrounds");
   if(cvars[MAX_ROUNDS] != null) {
-    cvars[MAX_ROUNDS].SetInt(GetRequiredMaxRounds());
+    if(ShouldEnforceStandardMatchCvars()) {
+      cvars[MAX_ROUNDS].SetInt(GetRequiredMaxRounds());
+    }
     cvars[MAX_ROUNDS].AddChangeHook(OnMaxRoundsChanged);
   }
 
   cvars[SV_CHEATS] = FindConVar("sv_cheats");
   if(cvars[SV_CHEATS] != null) {
-    cvars[SV_CHEATS].SetInt(0);
+    if(ShouldEnforceStandardMatchCvars()) {
+      cvars[SV_CHEATS].SetInt(0);
+    }
     cvars[SV_CHEATS].AddChangeHook(OnSvCheatsChanged);
   }
   HookEvent("cs_win_panel_match", Event_CSGO_GameOver);
@@ -1144,11 +1149,17 @@ void RestoreWarmupCvars() {
 
 void ApplyPostWarmupCvars() {
   for(int i = 0; i < WARMUP_CVAR_COUNT; i++) {
+    if(IsCustomGameSettingsOverrideCvar(warmupCvarNames[i])) {
+      continue;
+    }
+
     ConVar convar = FindConVar(warmupCvarNames[i]);
     if(convar != null) {
       convar.SetString(postWarmupCvarValues[i]);
     }
   }
+
+  ApplyCustomGameServerSettingsCvars();
 }
 
 void GiveWarmupKillReward(int client) {
@@ -1639,6 +1650,10 @@ bool ClientHasPrimary(int client) {
 }
 
 public void OnMaxRoundsChanged(ConVar convar, const char[] oldValue, const char[] newValue) {
+  if(!ShouldEnforceStandardMatchCvars()) {
+    return;
+  }
+
   int requiredMaxRounds = GetRequiredMaxRounds();
   if(convar.IntValue != requiredMaxRounds) {
     convar.SetInt(requiredMaxRounds);
@@ -1646,16 +1661,100 @@ public void OnMaxRoundsChanged(ConVar convar, const char[] oldValue, const char[
 }
 
 public void OnSvCheatsChanged(ConVar convar, const char[] oldValue, const char[] newValue) {
+  if(!ShouldEnforceStandardMatchCvars()) {
+    return;
+  }
+
   if(convar.IntValue != 0) {
     convar.SetInt(0);
   }
 }
 
 void EnforceMaxRounds() {
+  if(!ShouldEnforceStandardMatchCvars()) {
+    return;
+  }
+
   int requiredMaxRounds = GetRequiredMaxRounds();
   if(cvars[MAX_ROUNDS] != null && cvars[MAX_ROUNDS].IntValue != requiredMaxRounds) {
     cvars[MAX_ROUNDS].SetInt(requiredMaxRounds);
   }
+}
+
+void RegisterCustomGameServerSettingsCvars() {
+  FindOrCreateConVar("liga_custom_game_server_settings", "1", "0 = use standard LIGA server cvars; 1 = allow custom game server settings.");
+  FindOrCreateConVar("liga_custom_game_mp_maxrounds", "24", "Custom game mp_maxrounds value.");
+  FindOrCreateConVar("liga_custom_game_mp_startmoney", "800", "Custom game mp_startmoney value.");
+  FindOrCreateConVar("liga_custom_game_mp_freezetime", "8", "Custom game mp_freezetime value.");
+  FindOrCreateConVar("liga_custom_game_mp_overtime_enable", "1", "Custom game mp_overtime_enable value.");
+  FindOrCreateConVar("liga_custom_game_sv_cheats", "0", "Custom game sv_cheats value.");
+}
+
+ConVar FindOrCreateConVar(const char[] name, const char[] defaultValue, const char[] description) {
+  ConVar convar = FindConVar(name);
+  if(convar != null) {
+    return convar;
+  }
+
+  return CreateConVar(name, defaultValue, description, FCVAR_NOTIFY);
+}
+
+bool ShouldEnforceStandardMatchCvars() {
+  return !ShouldAllowCustomGameRoundOrCheatSettings();
+}
+
+bool ShouldAllowCustomGameRoundOrCheatSettings() {
+  ConVar customServerSettings = FindConVar("liga_custom_game_server_settings");
+  if(customServerSettings == null || !customServerSettings.BoolValue) {
+    return false;
+  }
+
+  ConVar customSvCheats = FindConVar("liga_custom_game_sv_cheats");
+  if(customSvCheats != null && customSvCheats.BoolValue) {
+    return true;
+  }
+
+  ConVar customMaxRounds = FindConVar("liga_custom_game_mp_maxrounds");
+  return customMaxRounds != null && customMaxRounds.IntValue != REQUIRED_MAX_ROUNDS;
+}
+
+bool IsCustomGameSettingsOverrideCvar(const char[] cvarName) {
+  return (
+    IsCustomGameServerSettingsEnabled() &&
+    (
+      StrEqual(cvarName, "mp_maxrounds", false) ||
+      StrEqual(cvarName, "mp_startmoney", false)
+    )
+  );
+}
+
+void ApplyCustomGameServerSettingsCvars() {
+  if(!IsCustomGameServerSettingsEnabled()) {
+    return;
+  }
+
+  ApplyCustomGameServerSettingCvar("liga_custom_game_mp_maxrounds", "mp_maxrounds");
+  ApplyCustomGameServerSettingCvar("liga_custom_game_mp_startmoney", "mp_startmoney");
+  ApplyCustomGameServerSettingCvar("liga_custom_game_mp_freezetime", "mp_freezetime");
+  ApplyCustomGameServerSettingCvar("liga_custom_game_mp_overtime_enable", "mp_overtime_enable");
+  ApplyCustomGameServerSettingCvar("liga_custom_game_sv_cheats", "sv_cheats");
+}
+
+void ApplyCustomGameServerSettingCvar(const char[] sourceName, const char[] targetName) {
+  ConVar source = FindConVar(sourceName);
+  ConVar target = FindConVar(targetName);
+  if(source == null || target == null) {
+    return;
+  }
+
+  char value[BUFFER_SIZE_SM + 1];
+  source.GetString(value, sizeof(value));
+  target.SetString(value);
+}
+
+bool IsCustomGameServerSettingsEnabled() {
+  ConVar customServerSettings = FindConVar("liga_custom_game_server_settings");
+  return customServerSettings != null && customServerSettings.BoolValue;
 }
 
 int GetRequiredMaxRounds() {
