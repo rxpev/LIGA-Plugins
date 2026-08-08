@@ -15,6 +15,12 @@
 #define SOUND_FLASH_FEVER_SAMPLE "player/flashbang.wav"
 #define SOUND_FLASH_FEVER_EXPLODE_SAMPLE "weapons/flashbang/flashbang_explode2.wav"
 #define MAX_STORED_LAG_POSITIONS 10
+#define DEFAULT_GRAVITY 1.0
+#define MOON_BOOTS_GRAVITY 0.25
+#define TUNNEL_VISION_FOV 20
+#define DEFAULT_FOV 90
+#define MAGNET_RANGE 500.0
+#define MAGNET_PULL_SPEED 1400.0
 
 enum ChaosEffect
 {
@@ -39,6 +45,16 @@ enum ChaosEffect
     ChaosEffect_Bomber,
     ChaosEffect_Shuffler,
     ChaosEffect_Lag,
+    ChaosEffect_HealthRoulette,
+    ChaosEffect_KnifeClub,
+    ChaosEffect_Magnet,
+    ChaosEffect_MoonBoots,
+    ChaosEffect_ReloadAllergy,
+    ChaosEffect_RedLightGreenLight,
+    ChaosEffect_BloodPrice,
+    ChaosEffect_TunnelVision,
+    ChaosEffect_WeaponKnockback,
+    ChaosEffect_KeepItMovin,
     ChaosEffect_Count
 };
 
@@ -52,6 +68,10 @@ Handle g_hWallhackTimers[MAXPLAYERS + 1];
 Handle g_hShufflerTimers[MAXPLAYERS + 1];
 Handle g_hLagTimers[MAXPLAYERS + 1];
 Handle g_hLagStoreTimers[MAXPLAYERS + 1];
+Handle g_hHealthRouletteTimers[MAXPLAYERS + 1];
+Handle g_hRedLightGreenLightTimers[MAXPLAYERS + 1];
+Handle g_hKeepMovingTimers[MAXPLAYERS + 1];
+Handle g_hMagnetTimer = null;
 bool g_bPoisoned[MAXPLAYERS + 1];
 bool g_bPistolOnly[MAXPLAYERS + 1];
 bool g_bShaky[MAXPLAYERS + 1];
@@ -64,9 +84,21 @@ bool g_bBackpedal[MAXPLAYERS + 1];
 bool g_bBunnyFever[MAXPLAYERS + 1];
 bool g_bBomber[MAXPLAYERS + 1];
 bool g_bNighttime[MAXPLAYERS + 1];
+bool g_bKnifeClub[MAXPLAYERS + 1];
+bool g_bMagnet[MAXPLAYERS + 1];
+bool g_bMoonBoots[MAXPLAYERS + 1];
+bool g_bReloadAllergy[MAXPLAYERS + 1];
+bool g_bRedLightGreenLight[MAXPLAYERS + 1];
+bool g_bRedLight[MAXPLAYERS + 1];
+bool g_bBloodPrice[MAXPLAYERS + 1];
+bool g_bTunnelVision[MAXPLAYERS + 1];
+bool g_bWeaponKnockback[MAXPLAYERS + 1];
+bool g_bKeepMoving[MAXPLAYERS + 1];
 int g_iLagPositionCount[MAXPLAYERS + 1];
 int g_iLagPositionNext[MAXPLAYERS + 1];
 float g_fNextBunnyJump[MAXPLAYERS + 1];
+float g_fStoppedSince[MAXPLAYERS + 1];
+float g_fLastKeepMovingDamage[MAXPLAYERS + 1];
 float g_fLagPositions[MAXPLAYERS + 1][MAX_STORED_LAG_POSITIONS][3];
 
 public Plugin myinfo =
@@ -100,6 +132,7 @@ public void OnPluginStart()
     HookEvent("round_freeze_end", OnFreezetimeEnd, EventHookMode_Post);
     HookEvent("round_end", OnRoundEnd, EventHookMode_Post);
     HookEvent("player_death", OnPlayerDeath, EventHookMode_Post);
+    HookEvent("weapon_fire", OnWeaponFire, EventHookMode_Post);
     g_hIsChaos.AddChangeHook(OnIsChaosChanged);
 
     for (int client = 1; client <= MaxClients; client++)
@@ -138,6 +171,9 @@ public void OnClientDisconnect(int client)
     StopShufflerTimer(client);
     StopLagTimer(client);
     StopLagStoreTimer(client);
+    StopHealthRouletteTimer(client);
+    StopRedLightGreenLightTimer(client);
+    StopKeepMovingTimer(client);
     g_bPoisoned[client] = false;
     g_bPistolOnly[client] = false;
     g_bShaky[client] = false;
@@ -150,11 +186,26 @@ public void OnClientDisconnect(int client)
     g_bBunnyFever[client] = false;
     g_bBomber[client] = false;
     g_bNighttime[client] = false;
+    g_bKnifeClub[client] = false;
+    g_bMagnet[client] = false;
+    g_bMoonBoots[client] = false;
+    g_bReloadAllergy[client] = false;
+    g_bRedLightGreenLight[client] = false;
+    g_bRedLight[client] = false;
+    g_bBloodPrice[client] = false;
+    g_bTunnelVision[client] = false;
+    g_bWeaponKnockback[client] = false;
+    g_bKeepMoving[client] = false;
     g_iLagPositionCount[client] = 0;
     g_iLagPositionNext[client] = 0;
     g_fNextBunnyJump[client] = 0.0;
+    g_fStoppedSince[client] = 0.0;
+    g_fLastKeepMovingDamage[client] = 0.0;
     ResetPlayerSpeed(client);
     ResetPlayerFriction(client);
+    ResetPlayerGravity(client);
+    ResetPlayerFov(client);
+    EnsureMagnetTimer();
 }
 
 public void OnIsChaosChanged(ConVar convar, const char[] oldValue, const char[] newValue)
@@ -202,6 +253,36 @@ public Action OnPlayerDeath(Event event, const char[] name, bool dontBroadcast)
     return Plugin_Continue;
 }
 
+public Action OnWeaponFire(Event event, const char[] name, bool dontBroadcast)
+{
+    int client = GetClientOfUserId(event.GetInt("userid"));
+
+    if (!IsChaosMode() || !IsValidChaosTarget(client))
+        return Plugin_Continue;
+
+    int weapon = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
+    if (!IsValidEntity(weapon) || !IsGunWeapon(weapon))
+        return Plugin_Continue;
+
+    if (g_bWeaponKnockback[client])
+        ApplyWeaponKnockbackShot(client);
+
+    if (!g_bBloodPrice[client])
+        return Plugin_Continue;
+
+    int cost = GetRandomInt(1, 5);
+    int health = GetClientHealth(client);
+
+    if (health <= cost)
+    {
+        ForcePlayerSuicide(client);
+        return Plugin_Continue;
+    }
+
+    SetEntityHealth(client, health - cost);
+    return Plugin_Continue;
+}
+
 public Action OnFreezetimeEnd(Event event, const char[] name, bool dontBroadcast)
 {
     if (!IsChaosMode() || g_bChaosAppliedThisRound)
@@ -236,6 +317,9 @@ public Action OnWeaponCanUse(int client, int weapon)
     if (IsValidEntity(weapon) && g_bBomber[client] && !IsAllowedBomberWeapon(weapon))
         return Plugin_Handled;
 
+    if (IsValidEntity(weapon) && g_bKnifeClub[client] && !IsKnifeWeapon(weapon))
+        return Plugin_Handled;
+
     return Plugin_Continue;
 }
 
@@ -245,6 +329,9 @@ public Action OnWeaponEquip(int client, int weapon)
         return Plugin_Continue;
 
     if (g_bTank[client] && IsPrimaryWeapon(weapon) && !CanUseTankPrimary(client, weapon))
+        return Plugin_Handled;
+
+    if (g_bKnifeClub[client] && !IsKnifeWeapon(weapon))
         return Plugin_Handled;
 
     return Plugin_Continue;
@@ -281,6 +368,24 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
 
     if (g_bBomber[client])
         EnforceBomber(client);
+
+    if (g_bKnifeClub[client])
+        EnforceKnifeClub(client);
+
+    if (g_bReloadAllergy[client])
+    {
+        buttons &= ~IN_RELOAD;
+        DropEmptyActiveGun(client);
+        changed = true;
+    }
+
+    if (g_bRedLightGreenLight[client] && g_bRedLight[client])
+    {
+        buttons &= ~(IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT | IN_JUMP | IN_DUCK);
+        vel[0] = 0.0;
+        vel[1] = 0.0;
+        changed = true;
+    }
 
     if (g_bLeadBoots[client])
         buttons &= ~IN_JUMP;
@@ -455,7 +560,17 @@ int GetEffectWeight(ChaosEffect effect)
              ChaosEffect_Bomber,
              ChaosEffect_Shuffler,
              ChaosEffect_Lag,
-             ChaosEffect_Nighttime:
+             ChaosEffect_Nighttime,
+             ChaosEffect_HealthRoulette,
+             ChaosEffect_KnifeClub,
+             ChaosEffect_Magnet,
+             ChaosEffect_MoonBoots,
+             ChaosEffect_ReloadAllergy,
+             ChaosEffect_RedLightGreenLight,
+             ChaosEffect_BloodPrice,
+             ChaosEffect_TunnelVision,
+             ChaosEffect_WeaponKnockback,
+             ChaosEffect_KeepItMovin:
         {
             return 1;
         }
@@ -477,7 +592,13 @@ bool CanApplyEffectToClient(int client, ChaosEffect effect)
              ChaosEffect_Butterfinger,
              ChaosEffect_Nighttime,
              ChaosEffect_Wallhack,
-             ChaosEffect_Bomber:
+             ChaosEffect_Bomber,
+             ChaosEffect_KnifeClub,
+             ChaosEffect_ReloadAllergy,
+             ChaosEffect_RedLightGreenLight,
+             ChaosEffect_BloodPrice,
+             ChaosEffect_TunnelVision,
+             ChaosEffect_KeepItMovin:
         {
             return !IsFakeClient(client);
         }
@@ -588,6 +709,57 @@ void ApplyChaosEffect(int client, ChaosEffect effect)
         {
             StartLagEffect(client);
         }
+        case ChaosEffect_HealthRoulette:
+        {
+            ScheduleHealthRoulette(client);
+        }
+        case ChaosEffect_KnifeClub:
+        {
+            g_bKnifeClub[client] = true;
+            SetPlayerSpeed(client, 3.0);
+            EnforceKnifeClub(client);
+        }
+        case ChaosEffect_Magnet:
+        {
+            g_bMagnet[client] = true;
+            EnsureMagnetTimer();
+        }
+        case ChaosEffect_MoonBoots:
+        {
+            g_bMoonBoots[client] = true;
+            SetPlayerGravity(client, MOON_BOOTS_GRAVITY);
+        }
+        case ChaosEffect_ReloadAllergy:
+        {
+            g_bReloadAllergy[client] = true;
+        }
+        case ChaosEffect_RedLightGreenLight:
+        {
+            g_bRedLightGreenLight[client] = true;
+            g_bRedLight[client] = false;
+            PrintCenterText(client, "GREEN LIGHT");
+            ScheduleRedLightGreenLight(client);
+        }
+        case ChaosEffect_BloodPrice:
+        {
+            g_bBloodPrice[client] = true;
+        }
+        case ChaosEffect_TunnelVision:
+        {
+            g_bTunnelVision[client] = true;
+            SetPlayerFov(client, TUNNEL_VISION_FOV);
+        }
+        case ChaosEffect_WeaponKnockback:
+        {
+            g_bWeaponKnockback[client] = true;
+        }
+        case ChaosEffect_KeepItMovin:
+        {
+            g_bKeepMoving[client] = true;
+            g_fStoppedSince[client] = 0.0;
+            g_fLastKeepMovingDamage[client] = GetGameTime();
+            ScheduleKeepMoving(client);
+        }
     }
 }
 
@@ -690,6 +862,46 @@ void GetEffectName(ChaosEffect effect, char[] buffer, int maxlen)
         {
             strcopy(buffer, maxlen, "Lag");
         }
+        case ChaosEffect_HealthRoulette:
+        {
+            strcopy(buffer, maxlen, "Health Roulette");
+        }
+        case ChaosEffect_KnifeClub:
+        {
+            strcopy(buffer, maxlen, "Knife Club");
+        }
+        case ChaosEffect_Magnet:
+        {
+            strcopy(buffer, maxlen, "Magnet");
+        }
+        case ChaosEffect_MoonBoots:
+        {
+            strcopy(buffer, maxlen, "Moon Boots");
+        }
+        case ChaosEffect_ReloadAllergy:
+        {
+            strcopy(buffer, maxlen, "Reload Allergy");
+        }
+        case ChaosEffect_RedLightGreenLight:
+        {
+            strcopy(buffer, maxlen, "Red Light Green Light");
+        }
+        case ChaosEffect_BloodPrice:
+        {
+            strcopy(buffer, maxlen, "Blood Price");
+        }
+        case ChaosEffect_TunnelVision:
+        {
+            strcopy(buffer, maxlen, "Tunnel Vision");
+        }
+        case ChaosEffect_WeaponKnockback:
+        {
+            strcopy(buffer, maxlen, "Weapon Knockback");
+        }
+        case ChaosEffect_KeepItMovin:
+        {
+            strcopy(buffer, maxlen, "Keep it movin'");
+        }
     }
 }
 
@@ -780,6 +992,46 @@ void GetEffectDescription(ChaosEffect effect, char[] buffer, int maxlen)
         case ChaosEffect_Lag:
         {
             strcopy(buffer, maxlen, "Randomly teleport to a previous position.");
+        }
+        case ChaosEffect_HealthRoulette:
+        {
+            strcopy(buffer, maxlen, "Health changes randomly over time.");
+        }
+        case ChaosEffect_KnifeClub:
+        {
+            strcopy(buffer, maxlen, "Knife only, but movement speed is tripled.");
+        }
+        case ChaosEffect_Magnet:
+        {
+            strcopy(buffer, maxlen, "Thrown grenades are pulled toward you.");
+        }
+        case ChaosEffect_MoonBoots:
+        {
+            strcopy(buffer, maxlen, "Gravity is very low.");
+        }
+        case ChaosEffect_ReloadAllergy:
+        {
+            strcopy(buffer, maxlen, "Reloading is blocked. Empty guns must be replaced.");
+        }
+        case ChaosEffect_RedLightGreenLight:
+        {
+            strcopy(buffer, maxlen, "Movement alternates between allowed and stopped.");
+        }
+        case ChaosEffect_BloodPrice:
+        {
+            strcopy(buffer, maxlen, "Each bullet fired costs 1-5 HP.");
+        }
+        case ChaosEffect_TunnelVision:
+        {
+            strcopy(buffer, maxlen, "Field of view is heavily reduced.");
+        }
+        case ChaosEffect_WeaponKnockback:
+        {
+            strcopy(buffer, maxlen, "Bullet hits push enemies backward.");
+        }
+        case ChaosEffect_KeepItMovin:
+        {
+            strcopy(buffer, maxlen, "Standing still for a full second costs HP.");
         }
     }
 }
@@ -1121,7 +1373,7 @@ void ScheduleShuffler(int client)
         return;
 
     StopShufflerTimer(client);
-    g_hShufflerTimers[client] = CreateTimer(30.0, Timer_Shuffler, GetClientUserId(client), TIMER_REPEAT);
+    g_hShufflerTimers[client] = CreateTimer(GetRandomFloat(25.0, 50.0), Timer_Shuffler, GetClientUserId(client));
 }
 
 public Action Timer_Shuffler(Handle timer, any userId)
@@ -1137,8 +1389,10 @@ public Action Timer_Shuffler(Handle timer, any userId)
         return Plugin_Stop;
     }
 
+    g_hShufflerTimers[client] = null;
     SwapWithRandomEnemy(client);
-    return Plugin_Continue;
+    ScheduleShuffler(client);
+    return Plugin_Stop;
 }
 
 void StopShufflerTimer(int client)
@@ -1233,6 +1487,305 @@ void StopAllLagTimers()
     }
 }
 
+void ScheduleHealthRoulette(int client)
+{
+    if (!IsValidChaosTarget(client))
+        return;
+
+    StopHealthRouletteTimer(client);
+    g_hHealthRouletteTimers[client] = CreateTimer(GetRandomFloat(5.0, 10.0), Timer_HealthRoulette, GetClientUserId(client));
+}
+
+public Action Timer_HealthRoulette(Handle timer, any userId)
+{
+    int client = GetClientOfUserId(userId);
+
+    if (client <= 0 || client > MaxClients)
+        return Plugin_Stop;
+
+    g_hHealthRouletteTimers[client] = null;
+
+    if (!IsChaosMode() || !IsValidChaosTarget(client))
+        return Plugin_Stop;
+
+    SetEntityHealth(client, GetRandomInt(1, 150));
+    ScheduleHealthRoulette(client);
+    return Plugin_Stop;
+}
+
+void StopHealthRouletteTimer(int client)
+{
+    if (client <= 0 || client > MaxClients || g_hHealthRouletteTimers[client] == null)
+        return;
+
+    KillTimer(g_hHealthRouletteTimers[client]);
+    g_hHealthRouletteTimers[client] = null;
+}
+
+void StopAllHealthRouletteTimers()
+{
+    for (int client = 1; client <= MaxClients; client++)
+    {
+        StopHealthRouletteTimer(client);
+    }
+}
+
+void ScheduleRedLightGreenLight(int client)
+{
+    if (!IsValidChaosTarget(client) || IsFakeClient(client))
+        return;
+
+    StopRedLightGreenLightTimer(client);
+    g_hRedLightGreenLightTimers[client] = CreateTimer(GetRandomFloat(3.0, 15.0), Timer_RedLightGreenLight, GetClientUserId(client));
+}
+
+public Action Timer_RedLightGreenLight(Handle timer, any userId)
+{
+    int client = GetClientOfUserId(userId);
+
+    if (client <= 0 || client > MaxClients)
+        return Plugin_Stop;
+
+    g_hRedLightGreenLightTimers[client] = null;
+
+    if (!IsChaosMode() || !IsValidChaosTarget(client) || IsFakeClient(client) || !g_bRedLightGreenLight[client])
+        return Plugin_Stop;
+
+    g_bRedLight[client] = !g_bRedLight[client];
+    PrintCenterText(client, g_bRedLight[client] ? "RED LIGHT" : "GREEN LIGHT");
+    PrintHintText(client, g_bRedLight[client] ? "RED LIGHT" : "GREEN LIGHT");
+    ScheduleRedLightGreenLight(client);
+    return Plugin_Stop;
+}
+
+void StopRedLightGreenLightTimer(int client)
+{
+    if (client <= 0 || client > MaxClients || g_hRedLightGreenLightTimers[client] == null)
+        return;
+
+    KillTimer(g_hRedLightGreenLightTimers[client]);
+    g_hRedLightGreenLightTimers[client] = null;
+}
+
+void StopAllRedLightGreenLightTimers()
+{
+    for (int client = 1; client <= MaxClients; client++)
+    {
+        StopRedLightGreenLightTimer(client);
+    }
+}
+
+void ScheduleKeepMoving(int client)
+{
+    if (!IsValidChaosTarget(client) || IsFakeClient(client))
+        return;
+
+    StopKeepMovingTimer(client);
+    g_hKeepMovingTimers[client] = CreateTimer(0.25, Timer_KeepMoving, GetClientUserId(client), TIMER_REPEAT);
+}
+
+public Action Timer_KeepMoving(Handle timer, any userId)
+{
+    int client = GetClientOfUserId(userId);
+
+    if (client <= 0 || client > MaxClients)
+        return Plugin_Stop;
+
+    if (g_hKeepMovingTimers[client] == timer && (!IsChaosMode() || !IsValidChaosTarget(client) || IsFakeClient(client) || !g_bKeepMoving[client]))
+    {
+        g_hKeepMovingTimers[client] = null;
+        return Plugin_Stop;
+    }
+
+    float velocity[3];
+    GetEntPropVector(client, Prop_Data, "m_vecVelocity", velocity);
+
+    float horizontalSpeed = SquareRoot((velocity[0] * velocity[0]) + (velocity[1] * velocity[1]));
+    float now = GetGameTime();
+
+    if (horizontalSpeed > 10.0)
+    {
+        g_fStoppedSince[client] = 0.0;
+        g_fLastKeepMovingDamage[client] = now;
+        return Plugin_Continue;
+    }
+
+    if (g_fStoppedSince[client] <= 0.0)
+    {
+        g_fStoppedSince[client] = now;
+        g_fLastKeepMovingDamage[client] = now;
+        return Plugin_Continue;
+    }
+
+    if (now - g_fStoppedSince[client] < 1.0 || now - g_fLastKeepMovingDamage[client] < 1.0)
+        return Plugin_Continue;
+
+    DamageKeepMovingPlayer(client);
+    g_fLastKeepMovingDamage[client] = now;
+    return Plugin_Continue;
+}
+
+void DamageKeepMovingPlayer(int client)
+{
+    int health = GetClientHealth(client);
+
+    PrintCenterText(client, "MOVE!");
+
+    if (health <= 5)
+    {
+        ForcePlayerSuicide(client);
+        return;
+    }
+
+    SetEntityHealth(client, health - 5);
+}
+
+void StopKeepMovingTimer(int client)
+{
+    if (client <= 0 || client > MaxClients || g_hKeepMovingTimers[client] == null)
+        return;
+
+    KillTimer(g_hKeepMovingTimers[client]);
+    g_hKeepMovingTimers[client] = null;
+}
+
+void StopAllKeepMovingTimers()
+{
+    for (int client = 1; client <= MaxClients; client++)
+    {
+        StopKeepMovingTimer(client);
+    }
+}
+
+void EnsureMagnetTimer()
+{
+    if (HasActiveMagnetClient())
+    {
+        if (g_hMagnetTimer == null)
+            g_hMagnetTimer = CreateTimer(0.1, Timer_MagnetGrenades, _, TIMER_REPEAT);
+
+        return;
+    }
+
+    if (g_hMagnetTimer != null)
+    {
+        KillTimer(g_hMagnetTimer);
+        g_hMagnetTimer = null;
+    }
+}
+
+bool HasActiveMagnetClient()
+{
+    if (!IsChaosMode())
+        return false;
+
+    for (int client = 1; client <= MaxClients; client++)
+    {
+        if (g_bMagnet[client] && IsValidChaosTarget(client))
+            return true;
+    }
+
+    return false;
+}
+
+public Action Timer_MagnetGrenades(Handle timer)
+{
+    if (!HasActiveMagnetClient())
+    {
+        g_hMagnetTimer = null;
+        return Plugin_Stop;
+    }
+
+    PullGrenadeClass("hegrenade_projectile");
+    PullGrenadeClass("flashbang_projectile");
+    PullGrenadeClass("smokegrenade_projectile");
+    PullGrenadeClass("molotov_projectile");
+    PullGrenadeClass("decoy_projectile");
+    PullGrenadeClass("incgrenade_projectile");
+
+    return Plugin_Continue;
+}
+
+void PullGrenadeClass(const char[] classname)
+{
+    int grenade = -1;
+    while ((grenade = FindEntityByClassname(grenade, classname)) != -1)
+    {
+        if (!IsValidEntity(grenade))
+            continue;
+
+        PullGrenadeTowardMagnet(grenade);
+    }
+}
+
+void PullGrenadeTowardMagnet(int grenade)
+{
+    int magnetClient = GetClosestMagnetClient(grenade);
+    if (magnetClient <= 0)
+        return;
+
+    float grenadeOrigin[3];
+    float clientOrigin[3];
+    float velocity[3];
+    float direction[3];
+
+    GetEntPropVector(grenade, Prop_Send, "m_vecOrigin", grenadeOrigin);
+    GetClientAbsOrigin(magnetClient, clientOrigin);
+    GetEntPropVector(grenade, Prop_Data, "m_vecVelocity", velocity);
+
+    clientOrigin[2] += 48.0;
+    MakeVectorFromPoints(grenadeOrigin, clientOrigin, direction);
+    NormalizeVector(direction, direction);
+
+    velocity[0] = direction[0] * MAGNET_PULL_SPEED;
+    velocity[1] = direction[1] * MAGNET_PULL_SPEED;
+    velocity[2] = direction[2] * MAGNET_PULL_SPEED;
+
+    LimitVectorSpeed(velocity, MAGNET_PULL_SPEED);
+    TeleportEntity(grenade, NULL_VECTOR, NULL_VECTOR, velocity);
+}
+
+int GetClosestMagnetClient(int entity)
+{
+    float entityOrigin[3];
+    GetEntPropVector(entity, Prop_Send, "m_vecOrigin", entityOrigin);
+
+    int closestClient = 0;
+    float closestDistance = 0.0;
+
+    for (int client = 1; client <= MaxClients; client++)
+    {
+        if (!g_bMagnet[client] || !IsValidChaosTarget(client))
+            continue;
+
+        float clientOrigin[3];
+        GetClientAbsOrigin(client, clientOrigin);
+        float distance = GetVectorDistance(entityOrigin, clientOrigin, true);
+        if (distance > MAGNET_RANGE * MAGNET_RANGE)
+            continue;
+
+        if (closestClient == 0 || distance < closestDistance)
+        {
+            closestClient = client;
+            closestDistance = distance;
+        }
+    }
+
+    return closestClient;
+}
+
+void LimitVectorSpeed(float velocity[3], float maxSpeed)
+{
+    float speed = SquareRoot((velocity[0] * velocity[0]) + (velocity[1] * velocity[1]) + (velocity[2] * velocity[2]));
+    if (speed <= maxSpeed || speed <= 0.0)
+        return;
+
+    float scale = maxSpeed / speed;
+    velocity[0] *= scale;
+    velocity[1] *= scale;
+    velocity[2] *= scale;
+}
+
 int GetRandomLivingEnemy(int client)
 {
     int enemies[MAXPLAYERS + 1];
@@ -1307,6 +1860,20 @@ void EnforceBomber(int client)
         GivePlayerItem(client, "weapon_hegrenade");
 }
 
+void EnforceKnifeClub(int client)
+{
+    if (!IsValidChaosTarget(client))
+        return;
+
+    for (int slot = 0; slot <= 5; slot++)
+    {
+        if (slot == CS_SLOT_KNIFE)
+            continue;
+
+        StripWeaponSlot(client, slot);
+    }
+}
+
 bool HasHeGrenade(int client)
 {
     int entity = -1;
@@ -1336,6 +1903,102 @@ bool IsKnifeWeapon(int weapon)
 bool IsAllowedBomberWeapon(int weapon)
 {
     return IsHeGrenade(weapon) || IsKnifeWeapon(weapon);
+}
+
+bool IsGunWeapon(int weapon)
+{
+    if (!IsValidEntity(weapon))
+        return false;
+
+    return IsPrimaryWeapon(weapon) || IsSecondaryWeapon(weapon);
+}
+
+bool IsSecondaryWeapon(int weapon)
+{
+    char classname[64];
+    GetEntityClassname(weapon, classname, sizeof(classname));
+
+    return StrEqual(classname, "weapon_deagle")
+        || StrEqual(classname, "weapon_elite")
+        || StrEqual(classname, "weapon_fiveseven")
+        || StrEqual(classname, "weapon_glock")
+        || StrEqual(classname, "weapon_hkp2000")
+        || StrEqual(classname, "weapon_p250")
+        || StrEqual(classname, "weapon_tec9")
+        || StrEqual(classname, "weapon_usp_silencer")
+        || StrEqual(classname, "weapon_cz75a")
+        || StrEqual(classname, "weapon_revolver");
+}
+
+void DropEmptyActiveGun(int client)
+{
+    int weapon = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
+    if (!IsValidEntity(weapon) || !IsGunWeapon(weapon))
+        return;
+
+    if (!HasEntProp(weapon, Prop_Send, "m_iClip1"))
+        return;
+
+    if (GetEntProp(weapon, Prop_Send, "m_iClip1") > 0)
+        return;
+
+    CS_DropWeapon(client, weapon, true, true);
+}
+
+void SetPlayerGravity(int client, float gravity)
+{
+    if (!IsValidChaosTarget(client))
+        return;
+
+    SetEntityGravity(client, gravity);
+}
+
+void ResetPlayerGravity(int client)
+{
+    if (client <= 0 || client > MaxClients || !IsClientInGame(client))
+        return;
+
+    SetEntityGravity(client, DEFAULT_GRAVITY);
+}
+
+void ResetAllPlayerGravities()
+{
+    for (int client = 1; client <= MaxClients; client++)
+    {
+        ResetPlayerGravity(client);
+    }
+}
+
+void SetPlayerFov(int client, int fov)
+{
+    if (!IsValidChaosTarget(client) || IsFakeClient(client))
+        return;
+
+    if (HasEntProp(client, Prop_Send, "m_iFOV"))
+        SetEntProp(client, Prop_Send, "m_iFOV", fov);
+
+    if (HasEntProp(client, Prop_Send, "m_iDefaultFOV"))
+        SetEntProp(client, Prop_Send, "m_iDefaultFOV", fov);
+}
+
+void ResetPlayerFov(int client)
+{
+    if (client <= 0 || client > MaxClients || !IsClientInGame(client) || IsFakeClient(client))
+        return;
+
+    if (HasEntProp(client, Prop_Send, "m_iFOV"))
+        SetEntProp(client, Prop_Send, "m_iFOV", DEFAULT_FOV);
+
+    if (HasEntProp(client, Prop_Send, "m_iDefaultFOV"))
+        SetEntProp(client, Prop_Send, "m_iDefaultFOV", DEFAULT_FOV);
+}
+
+void ResetAllPlayerFovs()
+{
+    for (int client = 1; client <= MaxClients; client++)
+    {
+        ResetPlayerFov(client);
+    }
 }
 
 void ReplaceWithRandomPistol(int client)
@@ -1510,6 +2173,63 @@ void SwapWithRandomEnemy(int client)
     enemyOrigin[2] += 8.0;
     TeleportEntity(enemy, clientOrigin, enemyAngles, zeroVelocity);
     TeleportEntity(client, enemyOrigin, clientAngles, zeroVelocity);
+}
+
+void ApplyWeaponKnockbackShot(int attacker)
+{
+    float origin[3];
+    float angles[3];
+    float direction[3];
+    float end[3];
+
+    GetClientEyePosition(attacker, origin);
+    GetClientEyeAngles(attacker, angles);
+    GetAngleVectors(angles, direction, NULL_VECTOR, NULL_VECTOR);
+
+    end[0] = origin[0] + direction[0] * 8192.0;
+    end[1] = origin[1] + direction[1] * 8192.0;
+    end[2] = origin[2] + direction[2] * 8192.0;
+
+    Handle trace = TR_TraceRayFilterEx(origin, end, MASK_SHOT, RayType_EndPoint, TraceFilter_WeaponKnockback, attacker);
+    if (trace == INVALID_HANDLE)
+        return;
+
+    int target = TR_GetEntityIndex(trace);
+    CloseHandle(trace);
+
+    if (!IsValidChaosTarget(target) || target == attacker)
+        return;
+
+    ApplyWeaponKnockback(attacker, target);
+}
+
+public bool TraceFilter_WeaponKnockback(int entity, int contentsMask, any attacker)
+{
+    return entity != attacker;
+}
+
+void ApplyWeaponKnockback(int attacker, int victim)
+{
+    float attackerOrigin[3];
+    float victimOrigin[3];
+    float velocity[3];
+    float direction[3];
+
+    GetClientAbsOrigin(attacker, attackerOrigin);
+    GetClientAbsOrigin(victim, victimOrigin);
+    GetEntPropVector(victim, Prop_Data, "m_vecVelocity", velocity);
+
+    MakeVectorFromPoints(attackerOrigin, victimOrigin, direction);
+    NormalizeVector(direction, direction);
+
+    velocity[0] += direction[0] * 1400.0;
+    velocity[1] += direction[1] * 1400.0;
+    velocity[2] += 450.0;
+    if (velocity[2] < 650.0)
+        velocity[2] = 650.0;
+
+    LimitVectorSpeed(velocity, 2200.0);
+    TeleportEntity(victim, NULL_VECTOR, NULL_VECTOR, velocity);
 }
 
 void StoreLagPosition(int client)
@@ -1712,7 +2432,12 @@ void ResetAllChaosState()
     StopAllWallhackTimers();
     StopAllShufflerTimers();
     StopAllLagTimers();
+    StopAllHealthRouletteTimers();
+    StopAllRedLightGreenLightTimers();
+    StopAllKeepMovingTimers();
     ResetAllPlayerSpeeds();
+    ResetAllPlayerGravities();
+    ResetAllPlayerFovs();
 
     for (int client = 1; client <= MaxClients; client++)
     {
@@ -1736,10 +2461,24 @@ void ResetAllChaosState()
         g_bBunnyFever[client] = false;
         g_bBomber[client] = false;
         g_bNighttime[client] = false;
+        g_bKnifeClub[client] = false;
+        g_bMagnet[client] = false;
+        g_bMoonBoots[client] = false;
+        g_bReloadAllergy[client] = false;
+        g_bRedLightGreenLight[client] = false;
+        g_bRedLight[client] = false;
+        g_bBloodPrice[client] = false;
+        g_bTunnelVision[client] = false;
+        g_bWeaponKnockback[client] = false;
+        g_bKeepMoving[client] = false;
         g_iLagPositionCount[client] = 0;
         g_iLagPositionNext[client] = 0;
         g_fNextBunnyJump[client] = 0.0;
+        g_fStoppedSince[client] = 0.0;
+        g_fLastKeepMovingDamage[client] = 0.0;
     }
+
+    EnsureMagnetTimer();
 }
 
 float ClampFloat(float value, float min, float max)
