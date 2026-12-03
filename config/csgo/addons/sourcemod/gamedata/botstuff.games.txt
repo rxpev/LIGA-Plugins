@@ -4,6 +4,11 @@
 	{
 		"Signatures"
 		{
+			"CCSBot::Update::FakeDefuse"
+			{
+				"library" "server"
+				"windows" "\x55\x8B\xEC\x83\xE4\xF8\x83\xEC\x4C\x53\x8B\xD9\x8B\x0D\x2A\x2A\x2A\x2A\x56\x57\x8B\x81\x0C\x10\x00\x00"
+			}
 			"CCSBot::MoveTo"
 			{
 				// 'Checking out where our friend was killed' > 2
@@ -162,6 +167,10 @@
 		}
 		"Offsets"
 		{
+			"CCSBotManager::m_gameScenario"
+			{
+				"windows" "6244"
+			}
 			"CCSBot::m_targetSpot"
 			{
 				//Is inside CCSBot::PickNewAimSpot
