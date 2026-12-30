@@ -37,6 +37,7 @@ const float   INTERVAL_WARMUP_RESTORE               = 0.25;
 const float   MAX_BOT_BOMB_USE_DISTANCE             = 175.0;
 const float   MIN_BOT_BOMB_USE_DOT                  = 0.65;
 const int     REQUIRED_MAX_ROUNDS                   = 24;
+const int     FACEIT_SHORT_MAX_ROUNDS               = 16;
 const int     WARMUP_CVAR_COUNT                     = 25;
 const int     DEATHMATCH_ONLY_CVAR_COUNT            = 4;
 char          SOUND_WARMUP_KILL[]                   = "training/timer_bell.wav";
@@ -1154,7 +1155,13 @@ void ApplyPostWarmupCvars() {
     }
 
     ConVar convar = FindConVar(warmupCvarNames[i]);
-    if(convar != null) {
+    if(convar == null) {
+      continue;
+    }
+
+    if(IsFaceitShortMatch() && StrEqual(warmupCvarNames[i], "mp_maxrounds", false)) {
+      convar.SetInt(GetRequiredMaxRounds());
+    } else {
       convar.SetString(postWarmupCvarValues[i]);
     }
   }
@@ -1688,6 +1695,7 @@ void RegisterCustomGameServerSettingsCvars() {
   FindOrCreateConVar("liga_custom_game_mp_freezetime", "8", "Custom game mp_freezetime value.");
   FindOrCreateConVar("liga_custom_game_mp_overtime_enable", "1", "Custom game mp_overtime_enable value.");
   FindOrCreateConVar("liga_custom_game_sv_cheats", "0", "Custom game sv_cheats value.");
+  FindOrCreateConVar("liga_faceit_short_matches", "0", "0 = standard FACEIT match length; 1 = short FACEIT matches (first to 9).");
 }
 
 ConVar FindOrCreateConVar(const char[] name, const char[] defaultValue, const char[] description) {
@@ -1762,7 +1770,16 @@ int GetRequiredMaxRounds() {
     return 1;
   }
 
+  if(IsFaceitShortMatch()) {
+    return FACEIT_SHORT_MAX_ROUNDS;
+  }
+
   return REQUIRED_MAX_ROUNDS;
+}
+
+bool IsFaceitShortMatch() {
+  ConVar shortMatches = FindConVar("liga_faceit_short_matches");
+  return shortMatches != null && shortMatches.BoolValue;
 }
 
 bool ClientHasBomb(int client) {
